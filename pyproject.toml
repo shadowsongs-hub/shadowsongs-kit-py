@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "shadowsongs-kit-py"
-version = "0.2.0"
+version = "0.2.1"
 description = "Shared Python & FastAPI/SQLAlchemy engineering toolkit (DB hygiene AST lint, per-request SQL observability, and pytest query budgets)"
 readme = "README.md"
 license = "MIT"
