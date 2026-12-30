@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from shadowsongs_kit.db_hygiene import (
     DbHygieneConfig,
     check_paths,
@@ -27,9 +29,10 @@ async def get_items(repo):
 
     ok_nested = """
 @app.get("/items")
-async def get_items(repo):
+async def get_items():
     def _load():
-        return repo.list_items()
+        with session_factory() as s:
+            return s.scalars(stmt)
     return await run_in_threadpool(_load)
 """
     assert _codes(ok_nested) == []
@@ -44,7 +47,7 @@ def get_items(repo):
     ok_marked = """
 @app.get("/items")
 async def get_items(repo):
-    return repo.list_items()  # db-hygiene: allow-async-db
+    return repo.list_items()  # db-hygiene: allow-async-db -- test double only
 """
     assert _codes(ok_marked) == []
 
@@ -213,3 +216,389 @@ async def turn():
     assert (
         cli_main(["--config", str(pyproject), "--ignore", "DB005", str(src_dir)]) == 0
     )
+
+
+_DB001_FIXTURES = [
+    pytest.param(
+        """
+@app.get("/api/v1/hosts/{key}/placement")
+async def placement(key):
+    return answer(200, _view(repo, key, connections))
+""",
+        ["DB001"],
+        ["_view"],
+        None,
+        id="host-placement-helper-handle",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/usage")
+async def usage():
+    return usage_stats_document(repo, window, granularity, utcnow())
+""",
+        ["DB001"],
+        ["usage_stats_document"],
+        None,
+        id="usage-helper-handle",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/hosts/{host}/setup-notes")
+async def setup_notes(host):
+    record = registry.find_host(repo.session, host)
+    return answer(200, record)
+""",
+        ["DB001"],
+        ["registry.find_host"],
+        None,
+        id="session-chain-helper-handle",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items")
+async def items():
+    return repo.session.scalars(stmt)
+""",
+        ["DB001"],
+        ["repo.session.scalars"],
+        None,
+        id="direct-session-chain-call",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/gate-resumes")
+async def gate_resumes():
+    return await run_in_threadpool(read, repo.session)
+""",
+        ["DB001"],
+        ["shared session passed to a worker", "run_in_threadpool"],
+        None,
+        id="worker-handle-argument",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    return await run_in_threadpool(lambda: repo.item_runs(k))
+""",
+        ["DB001"],
+        ["shared session passed to a worker"],
+        None,
+        id="worker-lambda-capture",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items")
+async def items():
+    def _w():
+        return repo.x()
+    return await units.run(_w)
+""",
+        ["DB001"],
+        ["shared session passed to a worker"],
+        None,
+        id="worker-nested-def-capture",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    def _read():
+        return repo.item_runs(k)
+    return _read()
+""",
+        ["DB001"],
+        ["_read", "repo.item_runs"],
+        "return _read()",
+        id="direct-nested-read-invocation",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items")
+async def items():
+    def _unit(read):
+        return read.session.scalars(s)
+    return await units.run(_unit)
+""",
+        [],
+        [],
+        None,
+        id="accepted-worker-unit",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items")
+async def items():
+    def _unit():
+        with session_factory() as session:
+            return session.scalars(s)
+    return await run_in_threadpool(_unit)
+""",
+        [],
+        [],
+        None,
+        id="accepted-session-factory-inside-worker-callable",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items")
+async def items():
+    def _read(read_repo):
+        return read_repo.item_runs(k)
+    return await _run_repo_read(_read)
+""",
+        [],
+        [],
+        None,
+        id="accepted-nested-read-handed-off-to-wrapper",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/state")
+async def state():
+    if isinstance(repo, Repository):
+        return answer(200, {})
+    return answer(200, {})
+""",
+        [],
+        [],
+        None,
+        id="accepted-isinstance-introspection",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/state")
+async def state():
+    return getattr(repo, "session", None)
+""",
+        [],
+        [],
+        None,
+        id="accepted-getattr-introspection",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x/{repo}")
+async def doc(owner: str, repo: str):
+    return _scope(owner, repo)
+""",
+        [],
+        [],
+        None,
+        id="accepted-plain-typed-repo-param",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x/{repo}")
+async def pr(owner: str, repo: Annotated[str | None, Query()] = None):
+    return _scope(owner, repo)
+""",
+        [],
+        [],
+        None,
+        id="accepted-annotated-plain-typed-repo-param",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x")
+async def x():
+    def _fmt(value):
+        return str(value)
+    return _fmt(1)
+""",
+        [],
+        [],
+        None,
+        id="accepted-direct-nested-formatter-without-db-call",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x")
+async def x():
+    return _view(repo, key)  # db-hygiene: allow-async-db -- fake path
+""",
+        [],
+        [],
+        None,
+        id="db001-reasoned-line-marker-exempts",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x")
+async def x():
+    return _view(repo, key)  # db-hygiene: allow-async-db
+""",
+        ["DB001"],
+        ["exemption needs a reason"],
+        None,
+        id="db001-bare-line-marker-needs-reason",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x")
+async def x():  # db-hygiene: allow-async-db -- old handler-wide marker
+    return _view(repo, key)
+""",
+        ["DB001"],
+        ["_view"],
+        None,
+        id="db001-async-def-line-marker-no-longer-exempts",
+    ),
+    pytest.param(
+        """
+async def handler():
+    with session_factory() as session:  # db-hygiene: allow-async-db
+        return session
+""",
+        [],
+        [],
+        None,
+        id="db005-bare-marker-unchanged",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    def read():
+        return repo.item_runs(k)
+    def render():
+        return read()
+    return render()
+""",
+        ["DB001"],
+        ["render", "repo.item_runs"],
+        "return render()",
+        id="direct-nested-read-transitive-invocation",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    return (lambda: repo.item_runs(k))()
+""",
+        ["DB001"],
+        ["repo.item_runs"],
+        "lambda: repo.item_runs(k)",
+        id="immediately-invoked-lambda-on-loop",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/x")
+async def x():
+    return _view(repo, "db-hygiene: allow-async-db -- example")
+""",
+        ["DB001"],
+        ["_view"],
+        None,
+        id="db001-marker-text-inside-string-does-not-exempt",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    def read():
+        return repo.item_runs(k)
+    def load():
+        return read()
+    def render():
+        def read():
+            return []
+        return load()
+    return render()
+""",
+        ["DB001"],
+        ["render", "repo.item_runs"],
+        "return render()",
+        id="nested-call-resolves-names-in-defining-scope",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    return (lambda rows=repo.item_runs(k): rows)()
+""",
+        ["DB001"],
+        ["repo.item_runs"],
+        "lambda rows=repo.item_runs(k)",
+        id="lambda-default-evaluated-on-loop",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    read = lambda read_repo: read_repo.item_runs(k)
+    return await _run_repo_read(read)
+""",
+        [],
+        [],
+        None,
+        id="accepted-assigned-lambda-handed-off-to-wrapper",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    read = lambda: repo.item_runs(k)
+    return read()
+""",
+        ["DB001"],
+        ["read", "repo.item_runs"],
+        "return read()",
+        id="assigned-lambda-called-by-name-on-loop",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    read = lambda r: r.item_runs(k)
+    return await _run_repo_read(read)
+""",
+        [],
+        [],
+        None,
+        id="accepted-assigned-lambda-parameter-handed-off",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    read = lambda rows=repo.item_runs(k): rows  # db-hygiene: allow-async-db -- default evaluated at assignment
+    return read()
+""",
+        [],
+        [],
+        None,
+        id="accepted-assigned-lambda-default-marker-exempts-call",
+    ),
+    pytest.param(
+        """
+@app.get("/api/v1/items/{k}")
+async def item(k):
+    read = lambda rows=repo.item_runs(k): rows
+    return read()
+""",
+        ["DB001"],
+        ["repo.item_runs"],
+        "read = lambda rows=repo.item_runs(k): rows",
+        id="assigned-lambda-default-reported-once-at-assignment",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_codes", "mentions", "line_snippet"), _DB001_FIXTURES
+)
+def test_db001_catches_indirect_loop_sql_and_session_escapes(
+    source: str,
+    expected_codes: list[str],
+    mentions: list[str],
+    line_snippet: str | None,
+) -> None:
+    violations = check_source(source, Path("demo.py"))
+    assert [v.code for v in violations] == expected_codes
+    messages = " ".join(v.message for v in violations)
+    for needle in mentions:
+        assert needle in messages
+    if line_snippet is not None:
+        assert len(violations) == 1
+        assert line_snippet in source.splitlines()[violations[0].lineno - 1]

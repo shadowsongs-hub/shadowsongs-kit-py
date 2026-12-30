@@ -23,7 +23,7 @@ uv run ss-db-hygiene src
 ```
 
 Rules:
-- **`DB001`**: Sync DB call (`repo.*`, `session.*`, `read_repo.*`) directly inside an `async def` route handler (`# db-hygiene: allow-async-db`).
+- **`DB001`**: Sync DB access directly on the event loop inside an `async def` route handler — direct handle chains (`repo.session.scalars(...)`), DB handles passed to helpers, shared handles passed to or captured by worker callables (`run_in_threadpool`, `to_thread`, `run_sync`, `run_in_executor`, `units.run`), and nested functions or assigned lambdas invoked on the loop. Suppress one line with a reason: `# db-hygiene: allow-async-db -- <reason>`.
 - **`DB002`**: `aliased(...)` called inside a non-cached function body (`# db-hygiene: allow-aliased`).
 - **`DB003`**: `*.model_validate({**...model_dump()...})` double Pydantic validation (`# db-hygiene: allow-double-validate`).
 - **`DB004`**: SQLAlchemy model defines a time-window column (default `ingested_at`) without a covering `Index(...)` in `__table_args__` (`# db-hygiene: allow-unindexed`).
@@ -43,7 +43,7 @@ exclude = ["**/migrations/**"]
 
 ```yaml
 - repo: https://github.com/shadowsongs-hub/shadowsongs-kit-py
-  rev: v0.1.0
+  rev: v0.2.0
   hooks:
     - id: ss-db-hygiene
 ```
