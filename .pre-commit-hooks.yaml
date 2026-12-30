@@ -1,0 +1,6 @@
+- id: ss-db-hygiene
+  name: DB / SQLAlchemy / FastAPI Hygiene Lint
+  description: Stdlib-only AST lint catching sync DB calls in async routes, uncached aliased(), double Pydantic validation, and unindexed time-window columns.
+  entry: ss-db-hygiene
+  language: python
+  types: [python]

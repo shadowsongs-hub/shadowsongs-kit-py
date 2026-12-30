@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --extra sql-obs --group dev
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Import boundary check
+        run: uv run lint-imports
+
+      - name: DB hygiene self-check
+        run: uv run ss-db-hygiene src
+
+      - name: Typecheck
+        run: uv run mypy src
+
+      - name: Unit tests
+        run: uv run pytest tests/unit
+
+      - name: Verify stdlib-only core imports without sql-obs extra
+        run: |
+          uv run --no-extra sql-obs --no-dev python -c "import shadowsongs_kit, shadowsongs_kit.db_hygiene; print(shadowsongs_kit.__version__)"
+          uv run --no-extra sql-obs --no-dev ss-db-hygiene src
+
+      - name: Build distribution
+        run: uv build --out-dir dist
